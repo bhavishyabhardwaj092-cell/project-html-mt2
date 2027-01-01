@@ -1,0 +1,1501 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AURELIA SPORT | Luxury Performance Equipment</title>
+  <!-- Google Fonts: Cinzel / Cormorant Garamond for Luxury Editorial Headings + Plus Jakarta Sans & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&amp;family=Inter:wght@300;400;500;600;700&amp;family=Plus+Jakarta+Sans:wght@600;700;800&amp;display=swap" rel="stylesheet">
+  <!-- Font Awesome for Crisp Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <!-- JSZip for Client-Side Project ZIP Export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- ========================================================================
+       1. TOP LUXURY ANNOUNCEMENT BAR
+       ======================================================================== -->
+  <div class="top-bar">
+    <div class="container top-bar-inner">
+      <div class="top-bar-item">
+        <i class="fa-solid fa-shield-halved"></i>
+        <span>100% Certified Tour-Grade Equipment</span>
+      </div>
+      <div class="top-bar-item hide-mobile">
+        <i class="fa-solid fa-crown"></i>
+        <span>Complimentary Insured Express Delivery on Orders Above ₹4,999</span>
+      </div>
+      <div class="top-bar-item hide-mobile">
+        <i class="fa-solid fa-headset"></i>
+        <span>Concierge Gear Fitting &amp; Support</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       2. STICKY LUXURY HEADER & NAVIGATION
+       ======================================================================== -->
+  <header class="site-header">
+    <div class="container">
+      <div class="header-main">
+        <!-- Brand Logo -->
+        <a href="#top" class="brand-logo" id="logoReset">
+          <div class="brand-emblem">
+            <i class="fa-solid fa-trophy"></i>
+          </div>
+          <div class="brand-wordmark">
+            <span class="brand-title">AURELIA<span>SPORT</span></span>
+            <span class="brand-sub">Atelier of Performance</span>
+          </div>
+        </a>
+
+        <!-- Header Search Bar with Live Dropdown -->
+        <div class="header-search" id="headerSearchWrap">
+          <div class="search-box">
+            <input type="text" id="headerSearchInput" placeholder="Search carbon rackets, English willow bats, footwear..." autocomplete="off">
+            <button class="search-submit-btn" id="headerSearchBtn" aria-label="Search">
+              <i class="fa-solid fa-magnifying-glass"></i>
+            </button>
+          </div>
+          <div class="search-dropdown" id="searchDropdown">
+            <div class="search-dropdown-header">Instant Equipment Matches</div>
+            <div id="searchSuggestionsList"></div>
+          </div>
+        </div>
+
+        <!-- Login / Sign Up, Wishlist & Cart -->
+        <div class="header-actions">
+          <div class="auth-group" id="authButtonsContainer">
+            <button class="btn-login" onclick="openAuthModal('login')">Log In</button>
+            <button class="btn-signup" onclick="openAuthModal('signup')">Sign Up</button>
+          </div>
+
+          <button class="icon-action-btn" id="openWishlistBtn" aria-label="Wishlist" title="Saved Wishlist">
+            <i class="fa-regular fa-heart"></i>
+            <span class="badge-counter" id="wishlistCount">1</span>
+          </button>
+
+          <button class="icon-action-btn" id="openCartBtn" aria-label="Shopping Cart" title="Shopping Bag">
+            <i class="fa-solid fa-bag-shopping"></i>
+            <span class="badge-counter" id="cartCount">1</span>
+          </button>
+
+          <button class="btn-signup" id="downloadZipHeaderBtn" title="Download Complete Website as ZIP" style="display: inline-flex; align-items: center; gap: 7px; background: var(--gold-accent); color: var(--rich-black); border-color: var(--gold-accent);">
+            <i class="fa-solid fa-file-zipper"></i>
+            <span>Download ZIP</span>
+          </button>
+
+          <button class="mobile-menu-toggle" id="mobileMenuBtn" aria-label="Menu">
+            <i class="fa-solid fa-bars"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Desktop Sub-Navigation -->
+    <nav class="sub-nav" id="subNav">
+      <div class="container">
+        <ul class="sub-nav-list">
+          <li><a href="#top" class="sub-nav-link active" data-cat="All">Home</a></li>
+          <li><a href="#collections" class="sub-nav-link" data-cat="All">Shop All</a></li>
+          <li><a href="#collections" class="sub-nav-link" data-cat="Racket Sports">Racket Sports</a></li>
+          <li><a href="#collections" class="sub-nav-link" data-cat="Cricket">Cricket Atelier</a></li>
+          <li><a href="#collections" class="sub-nav-link" data-cat="Strength &amp; Conditioning">Strength &amp; Gym</a></li>
+          <li><a href="#collections" class="sub-nav-link" data-cat="Running &amp; Court">Footwear</a></li>
+          <li><a href="#brand-promise" class="sub-nav-link">Concierge</a></li>
+        </ul>
+      </div>
+    </nav>
+  </header>
+
+  <!-- ========================================================================
+       3. FULL-WIDTH LUXURY HERO BANNER
+       ======================================================================== -->
+  <section class="hero-section" id="top">
+    <div class="hero-bg-media">
+      <img src="https://images.unsplash.com/photo-1622279457486-62dcc4a431d6?auto=format&amp;fit=crop&amp;w=1920&amp;q=85" alt="Professional Carbon Tennis and Padel Equipment on Blue Court">
+    </div>
+    <div class="hero-gradient-overlay"></div>
+
+    <div class="container hero-container">
+      <div>
+        <div class="hero-pill">
+          <span class="hero-pill-dot"></span>
+          <span>2026 Championship Edition • Curated Pro Gear</span>
+        </div>
+
+        <h1 class="hero-headline">
+          EQUIP YOUR GAME.<br>
+          <span class="gold-highlight">ELEVATE YOUR PERFORMANCE.</span>
+        </h1>
+
+        <p class="hero-subheading">Premium Sports Equipment for Every Athlete.</p>
+
+        <p class="hero-desc">
+          Discover tour-calibrated carbon rackets, hand-selected Grade-1 English willow,
+          and precision-milled strength instruments crafted for uncompromising athletes.
+        </p>
+
+        <div class="hero-cta-group">
+          <a href="#collections" class="btn-gold-primary">
+            <span>Shop Now</span>
+            <i class="fa-solid fa-arrow-right"></i>
+          </a>
+          <a href="#featured-categories" class="btn-outline-luxury">
+            <span>Explore Collections</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Editorial Floating Technical Spec Panel -->
+      <aside class="hero-spec-panel">
+        <span class="spec-panel-tag">Flagship Carbon Series</span>
+        <div class="spec-metric">
+          <span class="spec-metric-label">Frame Construction</span>
+          <span class="spec-metric-val">18K Toray Carbon</span>
+        </div>
+        <div class="spec-metric">
+          <span class="spec-metric-label">Balance Calibration</span>
+          <span class="spec-metric-val">Tour Elite ±1.5g</span>
+        </div>
+        <div class="spec-metric">
+          <span class="spec-metric-label">Authenticity</span>
+          <span class="spec-metric-val">Serialized Seal</span>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       4. FLOATING SEARCH & DISCIPLINE FILTER BAR
+       ======================================================================== -->
+  <div class="container floating-console-wrapper">
+    <div class="floating-console">
+      <div class="console-label">
+        <span>Search Equipment &amp; Pro Models</span>
+        <span id="liveProductCounter">Showing 8 Luxury Pieces</span>
+      </div>
+      <div class="console-bar">
+        <div class="console-input-wrap">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input type="text" id="consoleSearchInput" placeholder="Search by product, discipline, or model (e.g., Willow, Carbon, Kettlebell)...">
+        </div>
+
+        <select id="consoleCategorySelect" class="console-select" aria-label="Select Category">
+          <option value="All">All Disciplines</option>
+          <option value="Racket Sports">Racket Sports</option>
+          <option value="Cricket">Cricket Atelier</option>
+          <option value="Strength &amp; Conditioning">Strength &amp; Conditioning</option>
+          <option value="Running &amp; Court">Running &amp; Court</option>
+        </select>
+
+        <button class="console-search-btn" id="consoleSearchBtn">
+          <span>Search</span>
+          <i class="fa-solid fa-chevron-right"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       5. FEATURED PRODUCT CATEGORIES
+       ======================================================================== -->
+  <section class="section-block" id="featured-categories">
+    <div class="container">
+      <div class="section-header">
+        <div>
+          <span class="section-eyebrow">Curated Disciplines</span>
+          <h2 class="section-title">Featured Product Categories</h2>
+        </div>
+        <a href="#collections" class="section-link" onclick="filterByCategory('All')">
+          <span>View Full Catalog</span>
+          <i class="fa-solid fa-arrow-right"></i>
+        </a>
+      </div>
+
+      <div class="categories-grid">
+        <!-- Category 1 -->
+        <div class="category-card" onclick="filterByCategory('Racket Sports')">
+          <img src="https://images.unsplash.com/photo-1595435934249-5df7ed86e1c0?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Racket Sports">
+          <div class="category-card-overlay">
+            <span class="category-tag">Tennis • Padel • Badminton</span>
+            <h3 class="category-name">Racket Sports</h3>
+            <div class="category-meta">
+              <span>Pro Carbon Frames</span>
+              <span class="category-arrow"><i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Category 2 -->
+        <div class="category-card" onclick="filterByCategory('Cricket')">
+          <img src="https://images.unsplash.com/photo-1531415074968-036ba1b575da?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Cricket Atelier">
+          <div class="category-card-overlay">
+            <span class="category-tag">Grade-1 English Willow</span>
+            <h3 class="category-name">Cricket Atelier</h3>
+            <div class="category-meta">
+              <span>Hand-Pressed Blades</span>
+              <span class="category-arrow"><i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Category 3 -->
+        <div class="category-card" onclick="filterByCategory('Strength &amp; Conditioning')">
+          <img src="https://images.unsplash.com/photo-1583454110551-21f2fa2afe61?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Strength and Conditioning">
+          <div class="category-card-overlay">
+            <span class="category-tag">Precision Milled Steel</span>
+            <h3 class="category-name">Strength &amp; Gym</h3>
+            <div class="category-meta">
+              <span>Olympic &amp; Studio Gear</span>
+              <span class="category-arrow"><i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Category 4 -->
+        <div class="category-card" onclick="filterByCategory('Running &amp; Court')">
+          <img src="https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Running and Court Footwear">
+          <div class="category-card-overlay">
+            <span class="category-tag">Carbon-Plated Propulsion</span>
+            <h3 class="category-name">Running &amp; Court</h3>
+            <div class="category-meta">
+              <span>Engineered Footwear</span>
+              <span class="category-arrow"><i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       6. SIGNATURE COLLECTION (INTERACTIVE PRODUCT GRID)
+       ======================================================================== -->
+  <section class="section-block" id="collections">
+    <div class="container">
+      <div class="section-header">
+        <div>
+          <span class="section-eyebrow">The 2026 Edit</span>
+          <h2 class="section-title">Signature Performance Equipment</h2>
+        </div>
+        <button class="section-link" id="resetCatalogBtn">
+          <span>Reset Filters</span>
+          <i class="fa-solid fa-rotate-left"></i>
+        </button>
+      </div>
+
+      <!-- Category Filter Pills -->
+      <div class="filter-pills" id="filterPills">
+        <button class="filter-pill active" data-category="All">All Equipment</button>
+        <button class="filter-pill" data-category="Racket Sports">Racket Sports</button>
+        <button class="filter-pill" data-category="Cricket">Cricket Atelier</button>
+        <button class="filter-pill" data-category="Strength &amp; Conditioning">Strength &amp; Gym</button>
+        <button class="filter-pill" data-category="Running &amp; Court">Running &amp; Court</button>
+      </div>
+
+      <!-- Products Rendered via JS -->
+      <div class="products-grid" id="productsGrid">
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1622279457486-62dcc4a431d6?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Sovereign 18K Carbon Tour Tennis Racket" loading="lazy">
+                <span class="product-badge">Flagship Carbon</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-01')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">AURELIA PRO LAB</span>
+                <h3 class="product-title">Sovereign 18K Carbon Tour Tennis Racket</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.9</strong>
+                  <span>(142 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹18,499</span>
+                    <span class="price-old">₹22,999</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-01')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1531415074968-036ba1b575da?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Imperial Grade-1 English Willow Cricket Bat" loading="lazy">
+                <span class="product-badge">Hand-Pressed</span>
+                <button class="wishlist-toggle active" onclick="toggleWishlist('aur-02')" aria-label="Toggle Wishlist" title="Remove from Wishlist">
+                  <i class="fa-solid fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">KINGSTON ATELIER</span>
+                <h3 class="product-title">Imperial Grade-1 English Willow Cricket Bat</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>5.0</strong>
+                  <span>(98 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹24,999</span>
+                    <span class="price-old">₹29,500</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-02')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1583454110551-21f2fa2afe61?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Vanguard Knurled Chrome Dumbbell System (24kg)" loading="lazy">
+                <span class="product-badge">Bestseller</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-03')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">IRON MONARCH</span>
+                <h3 class="product-title">Vanguard Knurled Chrome Dumbbell System (24kg)</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.8</strong>
+                  <span>(215 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹19,999</span>
+                    <span class="price-old">₹24,999</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-03')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="AeroStride Carbon-Plated Court &amp; Road Runners" loading="lazy">
+                <span class="product-badge">2026 Drop</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-04')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">VELOCE MILANO</span>
+                <h3 class="product-title">AeroStride Carbon-Plated Court &amp; Road Runners</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.9</strong>
+                  <span>(176 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹13,499</span>
+                    
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-04')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1595435934249-5df7ed86e1c0?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Obsidian Aero-Frame Padel Racket (365g)" loading="lazy">
+                <span class="product-badge">Tour Edition</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-05')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">AURELIA PRO LAB</span>
+                <h3 class="product-title">Obsidian Aero-Frame Padel Racket (365g)</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.8</strong>
+                  <span>(84 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹16,999</span>
+                    <span class="price-old">₹19,999</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-05')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1589801258579-18e091f4ca26?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Heritage Hand-Stitched 4-Piece Leather Test Ball (Box of 6)" loading="lazy">
+                <span class="product-badge">Alum Tanned</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-06')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">KINGSTON ATELIER</span>
+                <h3 class="product-title">Heritage Hand-Stitched 4-Piece Leather Test Ball (Box of 6)</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.7</strong>
+                  <span>(63 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹6,499</span>
+                    <span class="price-old">₹7,999</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-06')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1517963879433-6ad2b056d712?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Calibrated Cast-Iron Competition Kettlebell Set" loading="lazy">
+                <span class="product-badge">Studio Grade</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-07')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">IRON MONARCH</span>
+                <h3 class="product-title">Calibrated Cast-Iron Competition Kettlebell Set</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.9</strong>
+                  <span>(131 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹11,499</span>
+                    
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-07')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          
+            <article class="product-card">
+              <div class="product-media">
+                <img src="https://images.unsplash.com/photo-1606107557195-0e29a4b5b4aa?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Apex Court-Lock Pro Badminton &amp; Squash Shoes" loading="lazy">
+                <span class="product-badge">Gold Edition</span>
+                <button class="wishlist-toggle " onclick="toggleWishlist('aur-08')" aria-label="Toggle Wishlist" title="Save to Wishlist">
+                  <i class="fa-regular fa-heart"></i>
+                </button>
+              </div>
+              <div class="product-body">
+                <span class="product-brand">VELOCE MILANO</span>
+                <h3 class="product-title">Apex Court-Lock Pro Badminton &amp; Squash Shoes</h3>
+                <div class="product-rating">
+                  <i class="fa-solid fa-star"></i>
+                  <strong>4.8</strong>
+                  <span>(119 verified reviews)</span>
+                </div>
+                <div class="product-footer">
+                  <div class="price-block">
+                    <span class="price-current">₹9,899</span>
+                    <span class="price-old">₹11,999</span>
+                  </div>
+                  <button class="btn-add-cart" onclick="addToCart('aur-08')">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+    </div>
+  </section>
+
+  <!-- ========================================================================
+       7. LUXURY PILLARS & FOOTER
+       ======================================================================== -->
+  <section class="luxury-banner" id="brand-promise">
+    <div class="container">
+      <div class="pillars-grid">
+        <div class="pillar-card">
+          <div class="pillar-icon"><i class="fa-solid fa-award"></i></div>
+          <h3 class="pillar-title">Tour-Verified Authenticity</h3>
+          <p class="pillar-desc">Every racket, willow bat, and barbell carries a serialized hologram certificate.</p>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon"><i class="fa-solid fa-sliders"></i></div>
+          <h3 class="pillar-title">Bespoke Stringing &amp; Knocking</h3>
+          <p class="pillar-desc">Complimentary custom tension stringing and 10,000-stroke machine bat knocking.</p>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon"><i class="fa-solid fa-truck-fast"></i></div>
+          <h3 class="pillar-title">White-Glove Insured Dispatch</h3>
+          <p class="pillar-desc">Shock-protected luxury packaging delivered within 48 hours to metro cities.</p>
+        </div>
+        <div class="pillar-card">
+          <div class="pillar-icon"><i class="fa-solid fa-rotate"></i></div>
+          <h3 class="pillar-title">30-Day Performance Guarantee</h3>
+          <p class="pillar-desc">Effortless size, grip, or weight exchanges backed by our 2-year warranty.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div>
+          <div class="brand-logo" style="margin-bottom: 16px;">
+            <div class="brand-emblem">
+              <i class="fa-solid fa-trophy"></i>
+            </div>
+            <div class="brand-wordmark">
+              <span class="brand-title" style="color: #FFFFFF;">AURELIA<span>SPORT</span></span>
+              <span class="brand-sub" style="color: #9CA3AF;">Atelier of Performance</span>
+            </div>
+          </div>
+          <p style="font-size: 13.5px; line-height: 1.7;">
+            Merging luxury craftsmanship with high-modulus athletic engineering.
+            Outfitting discerning athletes across India and beyond.
+          </p>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Collections</h4>
+          <ul class="footer-links">
+            <li><a href="#collections" onclick="filterByCategory('Racket Sports')">Racket Sports</a></li>
+            <li><a href="#collections" onclick="filterByCategory('Cricket')">Cricket Atelier</a></li>
+            <li><a href="#collections" onclick="filterByCategory('Strength &amp; Conditioning')">Strength &amp; Conditioning</a></li>
+            <li><a href="#collections" onclick="filterByCategory('Running &amp; Court')">Running &amp; Court Footwear</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Client Concierge</h4>
+          <ul class="footer-links">
+            <li><a href="javascript:void(0)" onclick="openAuthModal('login')">Member Portal</a></li>
+            <li><a href="javascript:void(0)" onclick="toggleDrawer('wishlistDrawer', true)">Saved Wishlist</a></li>
+            <li><a href="javascript:void(0)" onclick="toggleDrawer('cartDrawer', true)">Shopping Bag</a></li>
+            <li><a href="javascript:void(0)" onclick="downloadWebsiteZip()">Download Project ZIP</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="footer-heading">Private Club Invites</h4>
+          <p style="font-size: 13px;">Receive early access to limited-edition athlete drops and private sales.</p>
+          <form class="newsletter-form" id="newsletterForm">
+            <input type="email" placeholder="Enter your email" required="">
+            <button type="submit">Join</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>© 2026 AURELIA SPORT. All Rights Reserved.</span>
+        <span>Designed in Deep Midnight Navy &amp; Metallic Gold</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ========================================================================
+       8. INTERACTIVE DRAWERS (CART & WISHLIST) & LOGIN/SIGNUP MODAL
+       ======================================================================== -->
+  <div class="backdrop" id="globalBackdrop"></div>
+
+  <!-- Shopping Cart Drawer -->
+  <aside class="drawer" id="cartDrawer" aria-label="Shopping Cart">
+    <div class="drawer-header">
+      <h3><i class="fa-solid fa-bag-shopping" style="color: var(--gold-accent); margin-right: 8px;"></i>Your Shopping Bag</h3>
+      <button class="drawer-close" onclick="closeAllOverlays()" aria-label="Close Cart">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+    <div class="drawer-body" id="cartItemsContainer">
+            <div class="drawer-item">
+              <img src="https://images.unsplash.com/photo-1622279457486-62dcc4a431d6?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Sovereign 18K Carbon Tour Tennis Racket">
+              <div style="flex: 1;">
+                <span style="font-size: 10px; font-weight: 800; letter-spacing: 0.1em; color: var(--gold-accent);">AURELIA PRO LAB</span>
+                <h4 style="font-size: 13.5px; font-weight: 700; color: var(--navy-primary); line-height: 1.3;">Sovereign 18K Carbon Tour Tennis Racket</h4>
+                <p style="font-size: 14px; font-weight: 800; color: var(--rich-black); margin-top: 4px;">₹18,499</p>
+                <div class="qty-controls">
+                  <button onclick="updateCartQty('aur-01', -1)" aria-label="Decrease"><i class="fa-solid fa-minus" style="font-size: 11px;"></i></button>
+                  <span style="font-size: 12.5px; font-weight: 700;">1</span>
+                  <button onclick="updateCartQty('aur-01', 1)" aria-label="Increase"><i class="fa-solid fa-plus" style="font-size: 11px;"></i></button>
+                </div>
+              </div>
+            </div>
+          </div>
+    <div class="drawer-footer">
+      <div style="display: flex; justify-content: space-between; margin-bottom: 14px; font-weight: 800; color: var(--navy-primary);">
+        <span>Estimated Subtotal</span>
+        <span id="cartSubtotalDisplay">₹18,499</span>
+      </div>
+      <button class="btn-gold-primary" style="width: 100%; justify-content: center;" id="checkoutBtn">
+        <span>Proceed to Luxury Checkout</span>
+        <i class="fa-solid fa-lock"></i>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Wishlist Drawer -->
+  <aside class="drawer" id="wishlistDrawer" aria-label="Wishlist">
+    <div class="drawer-header">
+      <h3><i class="fa-solid fa-heart" style="color: var(--gold-accent); margin-right: 8px;"></i>Saved Wishlist</h3>
+      <button class="drawer-close" onclick="closeAllOverlays()" aria-label="Close Wishlist">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+    <div class="drawer-body" id="wishlistItemsContainer">
+            <div class="drawer-item">
+              <img src="https://images.unsplash.com/photo-1531415074968-036ba1b575da?auto=format&amp;fit=crop&amp;w=900&amp;q=80" alt="Imperial Grade-1 English Willow Cricket Bat">
+              <div style="flex: 1;">
+                <span style="font-size: 10px; font-weight: 800; color: var(--gold-accent);">KINGSTON ATELIER</span>
+                <h4 style="font-size: 13.5px; font-weight: 700; color: var(--navy-primary);">Imperial Grade-1 English Willow Cricket Bat</h4>
+                <p style="font-size: 14px; font-weight: 800; margin: 4px 0 8px;">₹24,999</p>
+                <div style="display: flex; gap: 8px;">
+                  <button class="btn-add-cart" onclick="addToCart('aur-02'); closeAllOverlays();">Move to Bag</button>
+                  <button style="font-size: 12px; color: var(--muted-text); text-decoration: underline;" onclick="toggleWishlist('aur-02')">Remove</button>
+                </div>
+              </div>
+            </div>
+          </div>
+  </aside>
+
+  <!-- Login / Sign Up Modal -->
+  <div class="modal" id="authModal" role="dialog" aria-modal="true">
+    <div class="modal-header">
+      <div>
+        <span style="font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--gold-accent); font-weight: 800;">Aurelia Privé</span>
+        <h3 id="authModalTitle" style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 20px; margin-top: 2px;">Member Sign In</h3>
+      </div>
+      <button class="drawer-close" onclick="closeAllOverlays()" aria-label="Close Modal">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+    <div class="modal-body">
+      <form id="authForm">
+        <div class="form-group" id="nameFieldGroup" style="display: none;">
+          <label for="authName">Full Name</label>
+          <input type="text" id="authName" placeholder="e.g., Rohan Kapoor">
+        </div>
+        <div class="form-group">
+          <label for="authEmail">Email Address</label>
+          <input type="email" id="authEmail" required="" placeholder="athlete@aureliasport.com">
+        </div>
+        <div class="form-group">
+          <label for="authPassword">Password</label>
+          <input type="password" id="authPassword" required="" placeholder="••••••••">
+        </div>
+        <button type="submit" class="btn-gold-primary" style="width: 100%; justify-content: center; margin-top: 8px;" id="authSubmitBtn">
+          <span>Continue to Account</span>
+        </button>
+      </form>
+      <p style="text-align: center; font-size: 12.5px; color: var(--muted-text); margin-top: 16px;">
+        <span id="authSwitchPrompt">New to Aurelia Sport?</span>
+        <button type="button" id="authSwitchBtn" style="color: var(--navy-primary); font-weight: 700; text-decoration: underline; margin-left: 4px;">
+          Create an Account
+        </button>
+      </p>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-box" id="toastBox">
+    <i class="fa-solid fa-circle-check" style="color: var(--gold-accent); font-size: 16px;"></i>
+    <span id="toastText">Packaging AURELIA SPORT into ZIP archive...</span>
+  </div>
+
+  <!-- ========================================================================
+       10. JAVASCRIPT APPLICATION LOGIC
+       ======================================================================== -->
+  <script src="app.js"></script>
+
+</body></html>
